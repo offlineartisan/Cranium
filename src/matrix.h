@@ -1,4 +1,5 @@
 #include "std_includes.h"
+#include <stdint.h>
 
 #ifndef MATRIX_H
 #define MATRIX_H
@@ -291,6 +292,16 @@ void scalarMultiply(Matrix* orig, float c){
     }
 }
 
+static int craniumOverlaps(const Matrix* a, const Matrix* b){
+#ifdef UINTPTR_MAX
+    uintptr_t x = (uintptr_t)a->data, y = (uintptr_t)b->data;
+    return x <= y ? y - x < a->rows * a->cols * sizeof(float)
+                  : x - y < b->rows * b->cols * sizeof(float);
+#else
+    return 1;
+#endif
+}
+
 static void craniumMatmulF32(const float* restrict a, const float* restrict b,
                              float* restrict c, size_t M, size_t K, size_t N){
     if (N == 1){
@@ -438,7 +449,24 @@ void multiplyInto(Matrix* A, Matrix* B, Matrix* into){
     , A->cols, 1, A->data, A->cols, B->data, B->cols, 1, into->data, into->cols);
     return;
 #endif
-    craniumMatmulF32(A->data, B->data, into->data, A->rows, A->cols, B->cols);
+    if (!A->rows || !B->cols) return;
+    // The packed loop clears its output first. Keep the original traversal
+    // when a caller supplies overlapping storage or a short inner dimension.
+    if (A->cols >= 8 && !craniumOverlaps(A, into) && !craniumOverlaps(B, into)){
+        craniumMatmulF32(A->data, B->data, into->data, A->rows, A->cols, B->cols);
+        return;
+    }
+    int i, j;
+    for (i = 0; i < A->rows; i++){
+        for (j = 0; j < B->cols; j++){
+            float sum = 0;
+            int k;
+            for (k = 0; k < B->rows; k++){
+                sum += getMatrix(A, i, k) * getMatrix(B, k, j);
+            }
+            setMatrix(into, i, j, sum);
+        }
+    }
 }
 
 Matrix* hadamard(Matrix* A, Matrix* B){

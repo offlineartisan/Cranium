@@ -99,6 +99,18 @@ int main(){
         }
     }
 
+#ifndef CRANIUM_USE_CBLAS
+    // Reusing the left input must retain the original read/write order.
+    Matrix* left = createMatrixZeroes(8, 8);
+    Matrix* identity = createMatrixZeroes(8, 8);
+    for (int k = 0; k < 8; k++) identity->data[9 * k] = 1.0f;
+    for (int k = 0; k < 64; k++) left->data[k] = (float)(k + 1);
+    multiplyInto(left, identity, left);
+    for (int k = 0; k < 64; k++) assert(left->data[k] == (float)(k + 1));
+    destroyMatrix(identity);
+    destroyMatrix(left);
+#endif
+
     // test conversion
     float** datasetData = (float**)malloc(sizeof(float*) * 3);
     datasetData[0] = (float*)malloc(sizeof(float) * 3);
