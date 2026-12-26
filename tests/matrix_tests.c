@@ -56,6 +56,37 @@ int main(){
     assert(getMatrix(product, 0, 0) == 5);
     assert(getMatrix(product, 2, 3) == 38);
 
+    // test multiply and multiplyInto across edge and blocked shapes
+    size_t shapes[4][3] = {{1, 19, 17}, {13, 19, 1}, {8, 68, 16}, {11, 70, 19}};
+    for (int s = 0; s < 4; s++){
+        size_t sm = shapes[s][0], sk = shapes[s][1], sn = shapes[s][2];
+        Matrix* ma = createMatrixZeroes(sm, sk);
+        Matrix* mb = createMatrixZeroes(sk, sn);
+        Matrix* mc = createMatrixZeroes(sm, sn);
+        for (size_t r = 0; r < sm * sk; r++){
+            ma->data[r] = (float)((int)(r % 11) - 5) * 0.25f;
+        }
+        for (size_t r = 0; r < sk * sn; r++){
+            mb->data[r] = (float)((int)(r % 13) - 6) * 0.25f;
+        }
+        multiplyInto(ma, mb, mc);
+        Matrix* md = multiply(ma, mb);
+        for (size_t r = 0; r < sm; r++){
+            for (size_t c = 0; c < sn; c++){
+                float expected = 0.0f;
+                for (size_t k = 0; k < sk; k++){
+                    expected += getMatrix(ma, r, k) * getMatrix(mb, k, c);
+                }
+                assert(getMatrix(mc, r, c) == expected);
+                assert(getMatrix(md, r, c) == expected);
+            }
+        }
+        destroyMatrix(ma);
+        destroyMatrix(mb);
+        destroyMatrix(mc);
+        destroyMatrix(md);
+    }
+
     // test hadamard
     Matrix* hadamardProduct = hadamard(A, A);
     assert(getMatrix(hadamardProduct, 1, 2) == getMatrix(A, 1, 2) * getMatrix(A, 1, 2));

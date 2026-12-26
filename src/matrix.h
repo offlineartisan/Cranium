@@ -291,50 +291,154 @@ void scalarMultiply(Matrix* orig, float c){
     }
 }
 
+static void craniumMatmulF32(const float* restrict a, const float* restrict b,
+                             float* restrict c, size_t M, size_t K, size_t N){
+    if (N == 1){
+        for (size_t i = 0; i < M; i++){
+            const float* restrict a_row = a + i * K;
+            float sum = 0.0f;
+            for (size_t k = 0; k < K; k++){
+                sum += a_row[k] * b[k];
+            }
+            c[i] = sum;
+        }
+        return;
+    }
+
+    if (M == 1){
+        memset(c, 0, sizeof(float) * N);
+        size_t k = 0;
+        for (; k + 4 <= K; k += 4){
+            float a0 = a[k + 0];
+            float a1 = a[k + 1];
+            float a2 = a[k + 2];
+            float a3 = a[k + 3];
+            const float* restrict b0 = b + (k + 0) * N;
+            const float* restrict b1 = b + (k + 1) * N;
+            const float* restrict b2 = b + (k + 2) * N;
+            const float* restrict b3 = b + (k + 3) * N;
+            for (size_t j = 0; j < N; j++){
+                float acc = c[j];
+                acc += a0 * b0[j];
+                acc += a1 * b1[j];
+                acc += a2 * b2[j];
+                acc += a3 * b3[j];
+                c[j] = acc;
+            }
+        }
+        for (; k < K; k++){
+            float ak = a[k];
+            const float* restrict bk = b + k * N;
+            for (size_t j = 0; j < N; j++){
+                c[j] += ak * bk[j];
+            }
+        }
+        return;
+    }
+
+    memset(c, 0, sizeof(float) * M * N);
+
+    const size_t KB = 64;
+    float bp[64 * 8];
+    for (size_t k0 = 0; k0 < K; k0 += KB){
+        size_t k_len = k0 + KB < K ? KB : K - k0;
+        size_t j = 0;
+        for (; j + 8 <= N; j += 8){
+            for (size_t kk = 0; kk < k_len; kk++){
+                memcpy(bp + kk * 8, b + (k0 + kk) * N + j, sizeof(float) * 8);
+            }
+            size_t i = 0;
+            for (; i + 4 <= M; i += 4){
+                const float* restrict a0 = a + (i + 0) * K + k0;
+                const float* restrict a1 = a + (i + 1) * K + k0;
+                const float* restrict a2 = a + (i + 2) * K + k0;
+                const float* restrict a3 = a + (i + 3) * K + k0;
+                float* restrict c0 = c + (i + 0) * N + j;
+                float* restrict c1 = c + (i + 1) * N + j;
+                float* restrict c2 = c + (i + 2) * N + j;
+                float* restrict c3 = c + (i + 3) * N + j;
+                float r0[8], r1[8], r2[8], r3[8];
+                for (size_t jj = 0; jj < 8; jj++){
+                    r0[jj] = c0[jj];
+                    r1[jj] = c1[jj];
+                    r2[jj] = c2[jj];
+                    r3[jj] = c3[jj];
+                }
+                for (size_t kk = 0; kk < k_len; kk++){
+                    float a0k = a0[kk];
+                    float a1k = a1[kk];
+                    float a2k = a2[kk];
+                    float a3k = a3[kk];
+                    const float* restrict bpk = bp + kk * 8;
+                    for (size_t jj = 0; jj < 8; jj++){
+                        float bkj = bpk[jj];
+                        r0[jj] += a0k * bkj;
+                        r1[jj] += a1k * bkj;
+                        r2[jj] += a2k * bkj;
+                        r3[jj] += a3k * bkj;
+                    }
+                }
+                for (size_t jj = 0; jj < 8; jj++){
+                    c0[jj] = r0[jj];
+                    c1[jj] = r1[jj];
+                    c2[jj] = r2[jj];
+                    c3[jj] = r3[jj];
+                }
+            }
+            for (; i < M; i++){
+                const float* restrict ai = a + i * K + k0;
+                float* restrict ci = c + i * N + j;
+                float ri[8];
+                for (size_t jj = 0; jj < 8; jj++){
+                    ri[jj] = ci[jj];
+                }
+                for (size_t kk = 0; kk < k_len; kk++){
+                    float aik = ai[kk];
+                    const float* restrict bpk = bp + kk * 8;
+                    for (size_t jj = 0; jj < 8; jj++){
+                        ri[jj] += aik * bpk[jj];
+                    }
+                }
+                for (size_t jj = 0; jj < 8; jj++){
+                    ci[jj] = ri[jj];
+                }
+            }
+        }
+        if (j < N){
+            size_t j_rem = N - j;
+            for (size_t i = 0; i < M; i++){
+                const float* restrict ai = a + i * K + k0;
+                float* restrict ci = c + i * N + j;
+                for (size_t kk = 0; kk < k_len; kk++){
+                    float aik = ai[kk];
+                    const float* restrict bk = b + (k0 + kk) * N + j;
+                    for (size_t jj = 0; jj < j_rem; jj++){
+                        ci[jj] += aik * bk[jj];
+                    }
+                }
+            }
+        }
+    }
+}
+
 Matrix* multiply(Matrix* A, Matrix* B){
     assert(A->cols == B->rows);
     float* data = (float*)malloc(sizeof(float) * A->rows * B->cols);
     Matrix* result = createMatrix(A->rows, B->cols, data);
-#ifdef CRANIUM_USE_CBLAS
-    zeroMatrix(result);
-    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, A->rows, B->cols
-    , A->cols, 1, A->data, A->cols, B->data, B->cols, 1, result->data, result->cols);
-    return result;
-#endif
-    int i, j;
-    for (i = 0; i < A->rows; i++){
-        for (j = 0; j < B->cols; j++){
-            float sum = 0;
-            int k;
-            for (k = 0; k < B->rows; k++){
-                sum += getMatrix(A, i, k) * getMatrix(B, k, j);
-            }
-            setMatrix(result, i, j, sum);
-        }
-    }
+    multiplyInto(A, B, result);
     return result;
 }
 
 void multiplyInto(Matrix* A, Matrix* B, Matrix* into){
+    assert(A->cols == B->rows);
+    assert(A->rows == into->rows && B->cols == into->cols);
 #ifdef CRANIUM_USE_CBLAS
     zeroMatrix(into);
     cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, A->rows, B->cols
     , A->cols, 1, A->data, A->cols, B->data, B->cols, 1, into->data, into->cols);
     return;
 #endif
-    assert(A->cols == B->rows);
-    assert(A->rows == into->rows && B->cols == into->cols);
-    int i, j;
-    for (i = 0; i < A->rows; i++){
-        for (j = 0; j < B->cols; j++){
-            float sum = 0;
-            int k;
-            for (k = 0; k < B->rows; k++){
-                sum += getMatrix(A, i, k) * getMatrix(B, k, j);
-            }
-            setMatrix(into, i, j, sum);
-        }
-    }
+    craniumMatmulF32(A->data, B->data, into->data, A->rows, A->cols, B->cols);
 }
 
 Matrix* hadamard(Matrix* A, Matrix* B){
